@@ -25,11 +25,11 @@ Self-hosted, single-owner **Yjs CRDT real-time sync** plugin for Obsidian across
 
 ```mermaid
 flowchart LR
-  Mac["macOS Obsidian"] <-->|"WSS (Yjs CRDT) + HTTPS Blobs"| Srv["yjs-sync-server (Self-Hosted)"]
-  Win["Windows Obsidian"] <-->|"WSS (Yjs CRDT) + HTTPS Blobs"| Srv
-  And["Android Obsidian"] <-->|"WSS (Yjs CRDT) + HTTPS Blobs"| Srv
-  Srv -->|"One-Way Export"| Git["Plaintext Markdown Mirror / Git Backup"]
-  Srv -->|"Built-in Web Console (/)"| UI["Browser Management & 1-Click Setup"]
+  Mac[macOS Obsidian] <-->|WSS CRDT and HTTPS Blobs| Srv[yjs-sync-server]
+  Win[Windows Obsidian] <-->|WSS CRDT and HTTPS Blobs| Srv
+  And[Android Obsidian] <-->|WSS CRDT and HTTPS Blobs| Srv
+  Srv -->|One-Way Export| Git[Plaintext Markdown / Git Backup]
+  Srv -->|Built-in Web Console| UI[Browser Management UI]
 ```
 
 ---
