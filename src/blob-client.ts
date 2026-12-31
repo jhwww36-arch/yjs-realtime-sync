@@ -1,7 +1,37 @@
-import { requestUrl } from "obsidian";
+import { requestUrl, type RequestUrlResponse } from "obsidian";
 
 const CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MB chunks prevent proxy HTTP/2 resets on large attachments
 const REQUEST_TIMEOUT_MS = 25_000;
+
+export interface ServerStatusResponse {
+  ok?: boolean;
+  store?: {
+    documentCount?: number;
+  };
+  blobs?: {
+    blobCount?: number;
+  };
+  memoryRssMB?: number;
+  error?: string;
+}
+
+export interface ServerExportResponse {
+  ok?: boolean;
+  stats?: {
+    notes?: number;
+    gitPushed?: boolean;
+  };
+  error?: string;
+}
+
+function extractErrorMessage(res: RequestUrlResponse): string {
+  try {
+    const body = res.json as { error?: unknown } | null | undefined;
+    return typeof body?.error === "string" ? body.error : "";
+  } catch {
+    return "";
+  }
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -13,9 +43,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
         window.clearTimeout(timer);
         resolve(v);
       },
-      (err) => {
+      (err: unknown) => {
         window.clearTimeout(timer);
-        reject(err);
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
     );
   });
@@ -67,7 +97,7 @@ export class BlobClient {
         "Blob PUT"
       );
       if (res.status < 200 || res.status >= 300) {
-        throw new Error(`Blob upload failed (HTTP ${res.status}): ${res.json?.error || ""}`);
+        throw new Error(`Blob upload failed (HTTP ${res.status}): ${extractErrorMessage(res)}`);
       }
       return;
     }
@@ -99,7 +129,7 @@ export class BlobClient {
             break;
           }
           lastErr = new Error(`Chunk ${i} HTTP ${res.status}`);
-        } catch (err) {
+        } catch (err: unknown) {
           lastErr = err;
         }
       }
@@ -120,7 +150,9 @@ export class BlobClient {
       "Blob commit"
     );
     if (commitRes.status < 200 || commitRes.status >= 300) {
-      throw new Error(`Blob commit failed (HTTP ${commitRes.status}): ${commitRes.json?.error || ""}`);
+      throw new Error(
+        `Blob commit failed (HTTP ${commitRes.status}): ${extractErrorMessage(commitRes)}`
+      );
     }
   }
 
@@ -141,7 +173,7 @@ export class BlobClient {
     return res.arrayBuffer;
   }
 
-  async fetchStatus(): Promise<Record<string, any>> {
+  async fetchStatus(): Promise<ServerStatusResponse> {
     const res = await withTimeout(
       requestUrl({
         url: `${this.getBaseHttpUrl()}/status`,
@@ -153,12 +185,12 @@ export class BlobClient {
       "Server status"
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Server status failed (HTTP ${res.status}): ${res.json?.error || ""}`);
+      throw new Error(`Server status failed (HTTP ${res.status}): ${extractErrorMessage(res)}`);
     }
-    return res.json;
+    return res.json as ServerStatusResponse;
   }
 
-  async triggerExport(): Promise<Record<string, any>> {
+  async triggerExport(): Promise<ServerExportResponse> {
     const res = await withTimeout(
       requestUrl({
         url: `${this.getBaseHttpUrl()}/admin/export`,
@@ -170,8 +202,8 @@ export class BlobClient {
       "Server export"
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`Export failed (HTTP ${res.status}): ${res.json?.error || ""}`);
+      throw new Error(`Export failed (HTTP ${res.status}): ${extractErrorMessage(res)}`);
     }
-    return res.json;
+    return res.json as ServerExportResponse;
   }
 }

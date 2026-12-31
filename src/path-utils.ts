@@ -1,7 +1,14 @@
-const WINDOWS_FORBIDDEN_RE = /[<>:"\\|?*\x00-\x1f]/;
+const WINDOWS_FORBIDDEN_RE = /[<>:"\\|?*]/;
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
-const ALWAYS_IGNORED_PREFIXES = [".obsidian/", ".obsidian-mobile/", ".git/", ".trash/", "node_modules/"];
+const ALWAYS_IGNORED_PREFIXES = [".git/", ".trash/", "node_modules/"];
 const ALWAYS_IGNORED_EXACT = new Set([".DS_Store", "Thumbs.db", "_sync_attachments_manifest.json"]);
+
+function hasControlChars(seg: string): boolean {
+  for (let i = 0; i < seg.length; i++) {
+    if (seg.charCodeAt(i) <= 0x1f) return true;
+  }
+  return false;
+}
 
 /**
  * Canonical NFC + POSIX '/' vault path normalizer (macOS NFD == Windows NFC).
@@ -14,7 +21,7 @@ export function normalizeVaultPath(raw: string): string | null {
   const clean: string[] = [];
   for (const seg of parts) {
     if (!seg || seg === "." || seg === "..") return null;
-    if (WINDOWS_FORBIDDEN_RE.test(seg)) return null;
+    if (WINDOWS_FORBIDDEN_RE.test(seg) || hasControlChars(seg)) return null;
     if (seg.endsWith(" ") || seg.endsWith(".")) return null;
     if (WINDOWS_RESERVED_RE.test(seg)) return null;
     clean.push(seg);
@@ -44,11 +51,23 @@ export function compileIgnoreMatchers(rawPatterns: string): RegExp[] {
   return regexes;
 }
 
-export function shouldIgnorePath(rawPath: string, extraRegexes: RegExp[] = []): boolean {
+export function shouldIgnorePath(
+  rawPath: string,
+  extraRegexes: RegExp[] = [],
+  configDir?: string
+): boolean {
   const normalized = rawPath.normalize("NFC").replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized) return true;
   const baseName = normalized.split("/").pop() || "";
   if (ALWAYS_IGNORED_EXACT.has(baseName)) return true;
+
+  if (configDir) {
+    const cleanConfig = configDir.normalize("NFC").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (cleanConfig && (normalized === cleanConfig || normalized.startsWith(`${cleanConfig}/`))) {
+      return true;
+    }
+  }
+
   for (const prefix of ALWAYS_IGNORED_PREFIXES) {
     if (normalized === prefix.slice(0, -1) || normalized.startsWith(prefix)) {
       return true;
@@ -99,7 +118,7 @@ export function buildConflictPath(
 
 export function randomId(bytes = 10): string {
   const arr = new Uint8Array(bytes);
-  globalThis.crypto.getRandomValues(arr);
+  window.crypto.getRandomValues(arr);
   return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -110,6 +129,6 @@ export async function sha256Hex(data: ArrayBuffer | Uint8Array | string): Promis
       : data instanceof Uint8Array
         ? new Uint8Array(data)
         : new Uint8Array(data);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes.buffer as ArrayBuffer);
+  const digest = await window.crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }

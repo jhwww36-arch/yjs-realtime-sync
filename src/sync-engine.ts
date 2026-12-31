@@ -1,5 +1,9 @@
 import * as Y from "yjs";
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import {
+  HocuspocusProvider,
+  HocuspocusProviderWebsocket,
+  WebSocketStatus,
+} from "@hocuspocus/provider";
 import { IndexeddbPersistence } from "y-indexeddb";
 import { App, MarkdownView, Platform, TFile, TFolder, normalizePath } from "obsidian";
 import type { EditorView } from "@codemirror/view";
@@ -130,7 +134,9 @@ export class YjsSyncEngine {
     for (const cb of this.healthListeners) {
       try {
         cb(snap);
-      } catch {}
+      } catch {
+        // Ignore listener errors
+      }
     }
   }
 
@@ -203,9 +209,9 @@ export class YjsSyncEngine {
       token: this.getSettings().token.trim(), // First-frame auth, NEVER in URL!
       onStatus: ({ status }) => {
         if (!this.isSessionActive(sid)) return;
-        if (status === "connected") {
+        if (status === WebSocketStatus.Connected) {
           this.emitHealth({ state: this.treeSynced ? "connected" : "syncing", lastError: "" });
-        } else if (status === "connecting") {
+        } else if (status === WebSocketStatus.Connecting) {
           this.emitHealth({ state: "connecting" });
         } else {
           this.emitHealth({ state: "disconnected" });
@@ -306,10 +312,26 @@ export class YjsSyncEngine {
     this.blobQueue = [];
     this.perPathLocks.clear();
 
-    try { this.treeProvider?.destroy(); } catch {}
-    try { this.treeIdb?.destroy(); } catch {}
-    try { this.treeDoc?.destroy(); } catch {}
-    try { this.socket?.destroy(); } catch {}
+    try {
+      this.treeProvider?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      void this.treeIdb?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      this.treeDoc?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      this.socket?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
 
     this.treeProvider = null;
     this.treeIdb = null;
@@ -332,8 +354,10 @@ export class YjsSyncEngine {
     if (!this.started || !this.socket || !this.isConfigured()) return;
     if (this.health.state === "disconnected" || this.health.state === "error") {
       try {
-        this.socket.connect();
-      } catch {}
+        void this.socket.connect();
+      } catch {
+        // Ignore transient reconnect errors
+      }
     }
   }
 
@@ -360,13 +384,17 @@ export class YjsSyncEngine {
     }
   }
 
+  private isIgnoredPath(normPath: string): boolean {
+    return shouldIgnorePath(normPath, this.ignoreRegexes, this.app.vault.configDir);
+  }
+
   /**
    * Ensures a file opened or being typed in is immediately pinned and live-mounted.
    */
   ensurePathPinned(rawPath: string): void {
     if (!this.started || !this.treeSynced) return;
     const norm = normalizeVaultPath(rawPath);
-    if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) return;
+    if (!norm || this.isIgnoredPath(norm)) return;
     const fileId = this.pathToId.get(norm);
     if (fileId) {
       void this.mountNote(fileId, norm, true, this.sessionId);
@@ -416,14 +444,14 @@ export class YjsSyncEngine {
     const activeFile = this.app.workspace.getActiveFile();
     if (activeFile && isMarkdownPath(activeFile.path)) {
       const norm = normalizeVaultPath(activeFile.path);
-      if (norm && !shouldIgnorePath(norm, this.ignoreRegexes)) {
+      if (norm && !this.isIgnoredPath(norm)) {
         openPaths.add(norm);
       }
     }
     this.app.workspace.iterateAllLeaves((leaf) => {
       if (leaf.view instanceof MarkdownView && leaf.view.file) {
         const norm = normalizeVaultPath(leaf.view.file.path);
-        if (norm && !shouldIgnorePath(norm, this.ignoreRegexes)) {
+        if (norm && !this.isIgnoredPath(norm)) {
           openPaths.add(norm);
         }
       }
@@ -454,7 +482,7 @@ export class YjsSyncEngine {
     if (!this.started || !this.treeSynced) return;
     const sid = this.sessionId;
     const norm = normalizeVaultPath(file.path);
-    if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) return;
+    if (!norm || this.isIgnoredPath(norm)) return;
 
     if (isMarkdownPath(norm)) {
       const text = await this.app.vault.read(file);
@@ -470,7 +498,7 @@ export class YjsSyncEngine {
     if (!this.started || !this.treeSynced) return;
     const sid = this.sessionId;
     const norm = normalizeVaultPath(file.path);
-    if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) return;
+    if (!norm || this.isIgnoredPath(norm)) return;
 
     if (isMarkdownPath(norm)) {
       const text = await this.app.vault.read(file);
@@ -489,7 +517,7 @@ export class YjsSyncEngine {
     if (oldNorm && newNorm && this.echo.isSuppressedRename(oldNorm, newNorm)) {
       return;
     }
-    if (!newNorm || shouldIgnorePath(newNorm, this.ignoreRegexes)) {
+    if (!newNorm || this.isIgnoredPath(newNorm)) {
       if (oldNorm) await this.onLocalDelete(oldNorm);
       return;
     }
@@ -527,7 +555,7 @@ export class YjsSyncEngine {
   async onLocalDelete(rawPath: string): Promise<void> {
     if (!this.started || !this.treeSynced || !this.treeDoc) return;
     const norm = normalizeVaultPath(rawPath);
-    if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) return;
+    if (!norm || this.isIgnoredPath(norm)) return;
     if (this.echo.isSuppressedDelete(norm)) return;
 
     const fileId = this.pathToId.get(norm);
@@ -631,7 +659,7 @@ export class YjsSyncEngine {
 
     for (const f of this.app.vault.getFiles()) {
       const norm = normalizeVaultPath(f.path);
-      if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) continue;
+      if (!norm || this.isIgnoredPath(norm)) continue;
       localFiles.set(norm, f);
     }
 
@@ -644,7 +672,7 @@ export class YjsSyncEngine {
 
     for (const meta of remoteEntries) {
       const norm = normalizeVaultPath(meta.path);
-      if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) continue;
+      if (!norm || this.isIgnoredPath(norm)) continue;
 
       if (meta.deleted) {
         const local = localFiles.get(norm);
@@ -669,7 +697,7 @@ export class YjsSyncEngine {
               const cur = this.app.vault.getAbstractFileByPath(normalizePath(norm));
               if (cur instanceof TFile && cur.stat.mtime <= meta.updatedAt + 2000) {
                 this.echo.markDelete(norm);
-                await this.app.vault.trash(cur, true);
+                await this.app.fileManager.trashFile(cur);
               }
             });
           }
@@ -831,7 +859,7 @@ export class YjsSyncEngine {
     // Always read the latest metadata for this ID in case a rename/delete happened while queued
     const latest = this.treeDoc.getMap<VaultFileMeta>("files").get(meta.id) || meta;
     const norm = normalizeVaultPath(latest.path);
-    if (!norm || shouldIgnorePath(norm, this.ignoreRegexes)) return;
+    if (!norm || this.isIgnoredPath(norm)) return;
     meta = latest;
 
     // Handle remote rename: move/remove old disk path before writing new content
@@ -847,7 +875,7 @@ export class YjsSyncEngine {
           await this.app.vault.rename(oldAbstract, normalizePath(norm));
         } else {
           this.echo.markDelete(prevPath);
-          await this.app.vault.trash(oldAbstract, true);
+          await this.app.fileManager.trashFile(oldAbstract);
         }
       }
     }
@@ -857,7 +885,7 @@ export class YjsSyncEngine {
     if (meta.deleted) {
       if (existing instanceof TFile && existing.stat.mtime <= meta.updatedAt + 2000) {
         this.echo.markDelete(norm);
-        await this.app.vault.trash(existing, true);
+        await this.app.fileManager.trashFile(existing);
       }
       return;
     }
@@ -1101,10 +1129,26 @@ export class YjsSyncEngine {
       window.clearTimeout(handle.diskFlushTimer);
       handle.diskFlushTimer = null;
     }
-    try { handle.cleanupObserver(); } catch {}
-    try { handle.provider?.destroy(); } catch {}
-    try { handle.idb?.destroy(); } catch {}
-    try { handle.doc.destroy(); } catch {}
+    try {
+      handle.cleanupObserver();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      handle.provider?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      void handle.idb?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      handle.doc.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 
   private async patchOpenViews(normPath: string, targetText: string): Promise<void> {
@@ -1203,9 +1247,10 @@ export class YjsSyncEngine {
       this.emitHealth();
       try {
         await job();
-      } catch (err) {
-        console.warn("[obsidian-yjs-sync] markdown sync task error:", err);
-        this.emitHealth({ lastError: String((err as Error)?.message || err) });
+      } catch (err: unknown) {
+        console.warn("[yjs-realtime-sync] markdown sync task error:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitHealth({ lastError: msg });
       } finally {
         this.mdRunning--;
         this.emitHealth({ lastSyncedAt: Date.now() });
@@ -1221,9 +1266,10 @@ export class YjsSyncEngine {
       this.emitHealth();
       try {
         await job();
-      } catch (err) {
-        console.warn("[obsidian-yjs-sync] attachment sync task error:", err);
-        this.emitHealth({ lastError: String((err as Error)?.message || err) });
+      } catch (err: unknown) {
+        console.warn("[yjs-realtime-sync] attachment sync task error:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitHealth({ lastError: msg });
       } finally {
         this.blobRunning--;
         this.emitHealth({ lastSyncedAt: Date.now() });

@@ -97,7 +97,9 @@ export class YjsSyncSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Extra ignore regex patterns")
-      .setDesc("Optional comma or newline separated regexes to exclude from sync (.obsidian/, .git/, and .trash/ are always excluded).")
+      .setDesc(
+        `Optional comma or newline separated regexes to exclude from sync (${this.app.vault.configDir}/, .git/, and .trash/ are always excluded).`
+      )
       .addTextArea((ta) =>
         ta
           .setPlaceholder("^tmp/, \\.bak$")
@@ -148,8 +150,9 @@ export class YjsSyncSettingTab extends PluginSettingTab {
               `Server OK | Docs: ${st.store?.documentCount ?? 0} | Blobs: ${st.blobs?.blobCount ?? 0} | RSS: ${st.memoryRssMB ?? "?"} MB`,
               5000
             );
-          } catch (err) {
-            new Notice(`Server check failed: ${(err as Error)?.message || err}`, 6000);
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            new Notice(`Server check failed: ${msg}`, 6000);
           }
         })
       )
@@ -161,8 +164,9 @@ export class YjsSyncSettingTab extends PluginSettingTab {
               `Export complete: ${res.stats?.notes ?? 0} notes (Git pushed: ${Boolean(res.stats?.gitPushed)}).`,
               5000
             );
-          } catch (err) {
-            new Notice(`Export failed: ${(err as Error)?.message || err}`, 6000);
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            new Notice(`Export failed: ${msg}`, 6000);
           }
         })
       );

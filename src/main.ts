@@ -52,8 +52,9 @@ export default class YjsSyncPlugin extends Plugin {
         try {
           const res = await this.engine.getBlobClient().triggerExport();
           new Notice(`Server backup done (${res.stats?.notes ?? 0} notes).`);
-        } catch (err) {
-          new Notice(`Backup failed: ${(err as Error)?.message || err}`);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          new Notice(`Backup failed: ${msg}`);
         }
       },
     });
