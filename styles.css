@@ -1,0 +1,49 @@
+.yjs-sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: var(--font-ui-smaller);
+}
+
+.yjs-sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.yjs-sync-dot.is-connected {
+  background: var(--color-green, #22c55e);
+}
+
+.yjs-sync-dot.is-syncing {
+  background: var(--color-yellow, #eab308);
+}
+
+.yjs-sync-dot.is-disconnected {
+  background: var(--color-red, #ef4444);
+}
+
+.yjs-sync-ribbon.is-connected {
+  color: var(--color-green, #22c55e);
+}
+
+.yjs-sync-ribbon.is-syncing {
+  color: var(--color-yellow, #eab308);
+}
+
+.yjs-sync-ribbon.is-disconnected {
+  color: var(--color-red, #ef4444);
+}
+
+.yjs-sync-health-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  margin-bottom: 14px;
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}

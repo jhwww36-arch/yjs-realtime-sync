@@ -1,0 +1,10 @@
+{
+  "id": "yjs-realtime-sync",
+  "name": "Yjs Real-Time Sync",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Self-hosted, single-owner Yjs CRDT real-time sync for Markdown notes and attachments across desktop and mobile.",
+  "author": "jhwww36-arch",
+  "authorUrl": "https://github.com/jhwww36-arch",
+  "isDesktopOnly": false
+}
