@@ -1,0 +1,25 @@
+{
+  "name": "yjs-sync-server",
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "Self-hosted single-tenant Yjs CRDT real-time sync server for Obsidian with SQLite WAL, content-addressed attachments, Web Admin Console, and one-way Markdown export.",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "rebuild": "node scripts/rebuild-from-markdown.mjs"
+  },
+  "dependencies": {
+    "@hocuspocus/extension-database": "^2.15.2",
+    "@hocuspocus/server": "^2.15.2",
+    "ws": "^8.18.0",
+    "yjs": "^13.6.24"
+  },
+  "devDependencies": {
+    "@hocuspocus/provider": "^2.15.2",
+    "fast-diff": "^1.3.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

@@ -4,3 +4,12 @@ data.json
 *.zip
 .DS_Store
 Thumbs.db
+
+# Self-hosted server runtime & local config
+server/node_modules/
+server/data/
+server/.env
+server/docker-compose.yml
+server/Caddyfile
+server/caddy-data/
+server/caddy-config/

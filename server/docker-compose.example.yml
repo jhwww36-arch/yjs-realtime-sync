@@ -1,0 +1,45 @@
+services:
+  yjs-sync-server:
+    build: .
+    container_name: yjs-sync-server
+    restart: unless-stopped
+    mem_limit: 350m
+    ports:
+      - "${SYNC_BIND:-0.0.0.0:3200}:3200"
+    environment:
+      - PORT=3200
+      - DATA_DIR=/app/data
+      # Leave SYNC_TOKEN empty for first-run Web Setup Mode (prints one-time Setup Code in `docker logs`),
+      # or provide a strong random token (>=32 chars) via .env / install.sh.
+      - SYNC_TOKEN=${SYNC_TOKEN:-}
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      - EXPORT_INTERVAL_MINUTES=${EXPORT_INTERVAL_MINUTES:-15}
+      - EXPORT_INCLUDE_BLOBS=${EXPORT_INCLUDE_BLOBS:-false}
+      - GIT_BACKUP_ENABLED=${GIT_BACKUP_ENABLED:-false}
+      - GIT_REMOTE=${GIT_REMOTE:-}
+      - GIT_BRANCH=${GIT_BRANCH:-main}
+      - GIT_SSH_KEY_PATH=${GIT_SSH_KEY_PATH:-}
+      - MAX_BLOB_MB=${MAX_BLOB_MB:-50}
+      - MAX_TOTAL_BLOB_GB=${MAX_TOTAL_BLOB_GB:-15}
+    volumes:
+      - ./data:/app/data
+
+  # Optional built-in Caddy reverse proxy for automatic Let's Encrypt HTTPS.
+  # Start with: SYNC_DOMAIN=sync.example.com docker compose --profile https up -d --build
+  caddy:
+    image: caddy:2-alpine
+    container_name: yjs-sync-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - SYNC_DOMAIN=${SYNC_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
+    depends_on:
+      - yjs-sync-server

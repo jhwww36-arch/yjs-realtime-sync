@@ -1,0 +1,6 @@
+{$SYNC_DOMAIN:localhost} {
+    request_body {
+        max_size 100MB
+    }
+    reverse_proxy yjs-sync-server:3200
+}
