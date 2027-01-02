@@ -67,6 +67,7 @@ export class YjsSyncEngine {
   private blobQueue: Array<() => Promise<void>> = [];
   private blobRunning = 0;
   private perPathLocks = new Map<string, Promise<void>>();
+  private dedupingIds = new Set<string>();
   private sessionId = 0;
   private started = false;
   private destroyed = false;
@@ -311,6 +312,7 @@ export class YjsSyncEngine {
     this.mdQueue = [];
     this.blobQueue = [];
     this.perPathLocks.clear();
+    this.dedupingIds.clear();
 
     try {
       this.treeProvider?.destroy();
@@ -590,42 +592,24 @@ export class YjsSyncEngine {
     this.caseFoldToId.clear();
     if (!this.treeDoc) return;
     const filesMap = this.treeDoc.getMap<VaultFileMeta>("files");
-    let conflicts = 0;
+    const sid = this.sessionId;
 
-    // Deterministic ordering so all devices agree on conflict winners
+    // Newest updatedAt wins the canonical path so stale reconnecting devices never hijack live notes
     const active = [...filesMap.values()]
       .filter((m) => m && !m.deleted && normalizeVaultPath(m.path))
-      .sort((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id));
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-    // Pre-populate reserved case-folded set so conflict names never collide with later entries
-    const reservedFolded = new Map<string, string>();
-    for (const meta of active) {
-      const norm = normalizeVaultPath(meta.path)!;
-      const folded = caseFoldPath(norm);
-      if (!reservedFolded.has(folded)) {
-        reservedFolded.set(folded, meta.id);
-      }
-    }
-
-    const pendingRenames: Array<{ id: string; meta: VaultFileMeta; renamed: string }> = [];
+    const collisions: Array<{ winnerId: string; loserId: string; norm: string }> = [];
 
     for (const meta of active) {
       const norm = normalizeVaultPath(meta.path)!;
       const folded = caseFoldPath(norm);
       const winnerId = this.caseFoldToId.get(folded);
       if (winnerId && winnerId !== meta.id) {
-        conflicts++;
-        const renamed = buildConflictPath(
-          norm,
-          meta.editedBy || meta.id.slice(0, 6),
-          reservedFolded
-        );
-        const renamedFolded = caseFoldPath(renamed);
-        reservedFolded.set(renamedFolded, meta.id);
-        this.pathToId.set(renamed, meta.id);
-        this.idToPath.set(meta.id, renamed);
-        this.caseFoldToId.set(renamedFolded, meta.id);
-        pendingRenames.push({ id: meta.id, meta, renamed });
+        if (!this.dedupingIds.has(meta.id)) {
+          this.dedupingIds.add(meta.id);
+          collisions.push({ winnerId, loserId: meta.id, norm });
+        }
       } else {
         this.pathToId.set(norm, meta.id);
         this.idToPath.set(meta.id, norm);
@@ -633,21 +617,122 @@ export class YjsSyncEngine {
       }
     }
 
-    // Apply collision renames outside the index build loop to avoid re-entrant map mutation
-    if (pendingRenames.length > 0) {
-      const now = Date.now();
-      this.treeDoc.transact(() => {
-        for (const item of pendingRenames) {
-          filesMap.set(item.id, {
-            ...item.meta,
-            path: item.renamed,
-            updatedAt: now,
-          });
-        }
-      }, TREE_ORIGIN_LOCAL);
+    // Resolve duplicate fileIds asynchronously by comparing actual content instead of blindly creating conflict files
+    if (this.treeSynced && collisions.length > 0) {
+      for (const item of collisions) {
+        this.enqueueMarkdown(item.norm, () =>
+          this.reconcileDuplicateFileId(item.winnerId, item.loserId, sid)
+        );
+      }
     }
+  }
 
-    this.health.conflictCount = conflicts;
+  private async reconcileDuplicateFileId(
+    winnerId: string,
+    loserId: string,
+    sid: number
+  ): Promise<void> {
+    try {
+      if (!this.treeDoc || !this.isSessionActive(sid)) return;
+      const filesMap = this.treeDoc.getMap<VaultFileMeta>("files");
+      const winner = filesMap.get(winnerId);
+      const loser = filesMap.get(loserId);
+      if (!winner || !loser || winner.deleted || loser.deleted) return;
+
+      const winnerNorm = normalizeVaultPath(winner.path);
+      const loserNorm = normalizeVaultPath(loser.path);
+      if (!winnerNorm || !loserNorm || caseFoldPath(winnerNorm) !== caseFoldPath(loserNorm)) {
+        return;
+      }
+
+      const markLoserDeleted = () => {
+        if (!this.treeDoc || !this.isSessionActive(sid)) return;
+        const latestLoser = filesMap.get(loserId);
+        if (!latestLoser || latestLoser.deleted) return;
+        this.treeDoc.transact(() => {
+          filesMap.set(loserId, {
+            ...latestLoser,
+            deleted: true,
+            updatedAt: Date.now(),
+            editedBy: this.getDeviceName(),
+          });
+        }, TREE_ORIGIN_LOCAL);
+        const loserHandle = this.activeNotes.get(loserId);
+        if (loserHandle) {
+          this.activeNotes.delete(loserId);
+          this.destroyNoteHandle(loserHandle);
+        }
+      };
+
+      const renameLoserToConflict = () => {
+        if (!this.treeDoc || !this.isSessionActive(sid)) return;
+        const latestLoser = filesMap.get(loserId);
+        if (!latestLoser || latestLoser.deleted) return;
+        const renamed = buildConflictPath(
+          loserNorm,
+          latestLoser.editedBy || latestLoser.id.slice(0, 6),
+          this.caseFoldToId
+        );
+        this.treeDoc.transact(() => {
+          filesMap.set(loserId, {
+            ...latestLoser,
+            path: renamed,
+            updatedAt: Date.now(),
+          });
+        }, TREE_ORIGIN_LOCAL);
+        this.health.conflictCount++;
+      };
+
+      if (loser.kind === "binary") {
+        if (!loser.hash || loser.hash === winner.hash) {
+          markLoserDeleted();
+        } else {
+          renameLoserToConflict();
+        }
+        this.rebuildIndexes();
+        this.emitHealth();
+        return;
+      }
+
+      // Markdown collision: compare actual Y.Text content before ever creating a conflict file
+      const winnerHandle = await this.mountNote(
+        winnerId,
+        winnerNorm,
+        this.isPathOpenInEditor(winnerNorm),
+        sid
+      );
+      const loserHandle = await this.mountNote(loserId, loserNorm, false, sid);
+      if (!this.isSessionActive(sid)) return;
+
+      const winnerText = winnerHandle?.synced ? winnerHandle.doc.getText("content").toString() : "";
+      const loserText = loserHandle?.synced ? loserHandle.doc.getText("content").toString() : "";
+
+      if (
+        loserText.trim().length === 0 ||
+        loserText === winnerText ||
+        (winnerText.trim().length > 0 && loserText.split(winnerText).join("").trim() === "")
+      ) {
+        // Loser is empty, identical, or an accidental repeated copy -> silently discard duplicate ID
+        markLoserDeleted();
+      } else if (winnerText.trim().length === 0 && winnerHandle?.synced) {
+        // Winner was empty while loser had real content -> rescue content into winner and delete loser ID
+        applyMinimalDiffToYText(winnerHandle.doc.getText("content"), loserText, ORIGIN_DISK_SYNC);
+        markLoserDeleted();
+      } else {
+        renameLoserToConflict();
+      }
+
+      if (winnerHandle && !winnerHandle.pinned) {
+        this.scheduleIdleEviction(winnerHandle);
+      }
+      if (loserHandle && !loserHandle.pinned && this.activeNotes.has(loserId)) {
+        this.scheduleIdleEviction(loserHandle);
+      }
+      this.rebuildIndexes();
+      this.emitHealth();
+    } finally {
+      this.dedupingIds.delete(loserId);
+    }
   }
 
   async reconcileVaultWithTree(sid: number = this.sessionId): Promise<void> {
@@ -742,7 +827,7 @@ export class YjsSyncEngine {
   ): Promise<void> {
     if (!this.treeDoc || !this.isSessionActive(sid)) return;
     const filesMap = this.treeDoc.getMap<VaultFileMeta>("files");
-    let fileId = this.pathToId.get(normPath);
+    let fileId = this.pathToId.get(normPath) || this.caseFoldToId.get(caseFoldPath(normPath));
 
     if (!fileId) {
       fileId = randomId(10);
@@ -813,7 +898,8 @@ export class YjsSyncEngine {
     if (!this.isSessionActive(sid) || !this.treeDoc) return;
 
     const filesMap = this.treeDoc.getMap<VaultFileMeta>("files");
-    const fileId = this.pathToId.get(normPath) || randomId(10);
+    const fileId =
+      this.pathToId.get(normPath) || this.caseFoldToId.get(caseFoldPath(normPath)) || randomId(10);
     this.treeDoc.transact(() => {
       filesMap.set(fileId, {
         id: fileId,
@@ -838,12 +924,15 @@ export class YjsSyncEngine {
     const conflictPath = buildConflictPath(norm, this.getDeviceName(), this.caseFoldToId);
     const vaultConflictPath = normalizePath(conflictPath);
     if (this.app.vault.getAbstractFileByPath(vaultConflictPath)) return;
-    await this.ensureParentFolders(conflictPath);
     if (isMarkdown) {
       const localText = await this.app.vault.read(existing);
+      if (localText.trim().length === 0) return;
+      await this.ensureParentFolders(conflictPath);
       await this.app.vault.create(vaultConflictPath, localText);
     } else {
       const localBuf = await this.app.vault.readBinary(existing);
+      if (localBuf.byteLength === 0) return;
+      await this.ensureParentFolders(conflictPath);
       await this.app.vault.createBinary(vaultConflictPath, localBuf);
     }
     this.health.conflictCount++;
@@ -923,8 +1012,10 @@ export class YjsSyncEngine {
         if (!this.isSessionActive(sid)) return;
         if (localText !== remoteText) {
           if (remoteText.length === 0 && localText.length > 0) {
-            // Remote note just created empty; push local text via minimal diff
-            applyMinimalDiffToYText(handle.doc.getText("content"), localText, ORIGIN_DISK_SYNC);
+            // Only seed empty remote doc if we created it or enough time elapsed (avoids 2x concurrent seeding)
+            if (meta.editedBy === this.getDeviceName() || Date.now() - meta.updatedAt > 15_000) {
+              applyMinimalDiffToYText(handle.doc.getText("content"), localText, ORIGIN_DISK_SYNC);
+            }
           } else {
             // If local file was modified offline AFTER remote timestamp, preserve conflict copy first
             if (existing.stat.mtime > meta.updatedAt + 2000) {
